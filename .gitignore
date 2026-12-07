@@ -1,0 +1,27 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.venv/
+build/
+dist/
+.tmp/
+*.db
+*.db-wal
+*.db-shm
+logs/
+
+# 部署配置包里的真实口令/密钥，别进版本库
+deploy/server/*.env
+deploy/server/config.json
+!deploy/server/*.example.*
+
+# 会话记录与本地环境
+.workbuddy/
+.env
+*.log
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

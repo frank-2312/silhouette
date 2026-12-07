@@ -1,0 +1,43 @@
+from silhouette.config.loader import (
+    ensure_workspace,
+    get_config_path,
+    load_config,
+    load_profile,
+    save_config,
+    save_profile,
+    set_config_path,
+)
+from silhouette.config.schema import (
+    AgentProfile,
+    AppConfig,
+    GatewayConfig,
+    LLMConfig,
+    OneBotConfig,
+    PersonaProfile,
+    ProactiveConfig,
+    ProactiveScene,
+    Profile,
+    StorageConfig,
+    TimeWindow,
+)
+
+__all__ = [
+    "AgentProfile",
+    "AppConfig",
+    "GatewayConfig",
+    "LLMConfig",
+    "OneBotConfig",
+    "PersonaProfile",
+    "Profile",
+    "ProactiveConfig",
+    "ProactiveScene",
+    "StorageConfig",
+    "TimeWindow",
+    "ensure_workspace",
+    "get_config_path",
+    "load_config",
+    "load_profile",
+    "save_config",
+    "save_profile",
+    "set_config_path",
+]

@@ -1,0 +1,42 @@
+# NapCat 协议端（Docker，无头）
+#
+# ⚠️ 2026-11-12 NapCatQQ 作者宣布 Ending（仓库清空、只剩 README），不再适配新版 QQ。
+#    已在用的 v4.18.x 还能跑，但请：① 把下面的 NAPCAT_TAG 钉死，别用 latest 飘；
+#    ② 拉下来后 `docker save` 存一份镜像；③ 不要升级容器内的 QQ。
+#
+# 用法（推荐离线导入，镜像已停更、随时可能被删）：
+#   docker load -i napcat-docker-v4.18.42-amd64.tar   # 导入后 tag 就是 v4.18.42
+#   cp .env.example .env && vim .env                  # 改 WEBUI_TOKEN，NAPCAT_TAG 已是 v4.18.42
+#   docker compose up -d                              # 本地已有镜像，不会再去远端拉
+#   docker compose logs -f napcat                     # 扫码登录看这里
+#
+# 端口只绑 127.0.0.1 的两个是给 silhouette 用的；6099 是 WebUI，自己想办法保护。
+
+services:
+  napcat:
+    # 钉死版本（v4.18.42 是最后可用版）；不要改成 latest
+    image: mlikiowa/napcat-docker:${NAPCAT_TAG:-v4.18.42}
+    container_name: napcat
+    restart: unless-stopped
+    environment:
+      NAPCAT_UID: ${NAPCAT_UID:-1000}
+      NAPCAT_GID: ${NAPCAT_GID:-1000}
+      WEBUI_TOKEN: ${WEBUI_TOKEN:?先在 .env 里设置 WEBUI_TOKEN}
+      TZ: ${TZ:-Asia/Shanghai}
+    ports:
+      # OneBot HTTP / WS —— 只给本机的 silhouette 用，不对外
+      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:3001:3001"
+      # WebUI —— 扫码、开接口都在这里。只绑本机，公网扫不到：
+      #   本机执行  ssh -L 6099:127.0.0.1:6099 root@<服务器IP>
+      #   然后浏览器开 http://127.0.0.1:6099/webui
+      - "127.0.0.1:6099:6099"
+    volumes:
+      - ./napcat-config:/app/napcat/config
+      - ./napcat-qq:/app/.config/QQ        # 登录态；删了就得重扫
+      - ./napcat-cache:/app/napcat/cache   # 二维码图片落这里，方便直接取
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

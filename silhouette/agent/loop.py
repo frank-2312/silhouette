@@ -1,0 +1,454 @@
+"""AgentLoop —— 全项目唯一的循环。
+
+刻意**不拆多 Agent**：人格和主动性靠 prompt + 状态机，不靠分工。
+拆成五个各管一件事的 Agent（旧 silhouette 那套）会把「一个人」拆成五份语气，
+反而更像程序。
+
+这一层负责：
+1. 从 bus 收消息、按 session 取历史
+2. 拼上下文（system + 历史 + 本轮 runtime 块）
+3. 跑工具循环
+4. 出站前过人格校验（禁句）、按标记拆成连发短句
+5. 存历史、定期整理记忆
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Awaitable, Callable
+
+from loguru import logger
+
+from silhouette.agent.context import ContextBuilder
+from silhouette.agent.persona import guard
+from silhouette.agent.tools.base import ToolRegistry
+from silhouette.agent.tools.cron import CronTool
+from silhouette.agent.tools.health import HealthQueryTool
+from silhouette.agent.tools.memory import RememberLoopTool
+from silhouette.bus.events import InboundMessage, OutboundMessage
+from silhouette.bus.queue import MessageBus
+from silhouette.config.schema import Config
+from silhouette.health.perception import Perception
+from silhouette.health.store import HealthStore
+from silhouette.memory.layered import LayeredMemory
+from silhouette.proactive.state import StateStore
+from silhouette.providers.base import LLMProvider
+from silhouette.session.manager import Session, SessionManager
+from silhouette.utils import now_cn, split_parts
+
+ProgressFn = Callable[..., Awaitable[None]]
+
+_HELP = (
+    "/new  —— 把这段对话收进记忆，重新开始\n"
+    "/forget <id> —— 结掉一个待追问的事\n"
+    "/help —— 看命令"
+)
+
+
+class AgentLoop:
+    _TOOL_RESULT_MAX_CHARS = 500
+
+    def __init__(
+        self,
+        *,
+        bus: MessageBus,
+        provider: LLMProvider,
+        config: Config,
+        workspace: Path,
+        sessions: SessionManager | None = None,
+        memory: LayeredMemory | None = None,
+        health_store: HealthStore | None = None,
+        perception: Perception | None = None,
+        state: StateStore | None = None,
+        cron: Any | None = None,
+    ):
+        self.bus = bus
+        self.provider = provider
+        self.config = config
+        self.workspace = Path(workspace).expanduser()
+        self.sessions = sessions or SessionManager(self.workspace)
+        self.memory = memory or LayeredMemory(self.workspace, config.memory)
+        self.health_store = health_store
+        self.perception = perception
+        self.state = state
+        self.cron = cron
+        self.context = ContextBuilder(self.workspace, config, self.memory, perception)
+        self.tools = ToolRegistry()
+        self._register_tools()
+        self._running = False
+        self._lock = asyncio.Lock()
+        self._consolidating: set[str] = set()
+        self._consolidation_tasks: set[asyncio.Task] = set()
+
+    # ------------------------------------------------------------------ #
+
+    def _register_tools(self) -> None:
+        if (
+            self.config.tools.enable_health_tool
+            and self.config.health.enabled
+            and self.perception is not None
+        ):
+            self.tools.register(HealthQueryTool(self.perception))
+        if self.config.tools.enable_memory_tool:
+            self.tools.register(RememberLoopTool(self.memory))
+        if self.config.tools.enable_cron_tool and self.cron is not None:
+            self.tools.register(CronTool(self.cron))
+
+    @staticmethod
+    def _strip_think(text: str | None) -> str | None:
+        if not text:
+            return None
+        cleaned = re.sub(r"<think>[\s\S]*?</think>", "", text).strip()
+        cleaned = cleaned.strip()
+        return cleaned or None
+
+    def split_reply(self, text: str) -> list[str]:
+        return split_parts(text, limit=self.config.agents.defaults.reply_parts)
+
+    # ------------------------------------------------------------------ #
+    # 生命周期
+    # ------------------------------------------------------------------ #
+
+    async def run(self) -> None:
+        self._running = True
+        logger.info("AgentLoop 已启动")
+        while self._running:
+            try:
+                msg = await asyncio.wait_for(self.bus.consume_inbound(), timeout=1.0)
+            except asyncio.TimeoutError:
+                continue
+            except asyncio.CancelledError:
+                break
+            task = asyncio.create_task(self._dispatch(msg))
+            task.add_done_callback(self._log_task_error)
+
+    @staticmethod
+    def _log_task_error(task: asyncio.Task) -> None:
+        if task.cancelled():
+            return
+        error = task.exception()
+        if error:
+            logger.error("处理消息失败：{}", error)
+
+    def stop(self) -> None:
+        self._running = False
+
+    async def _dispatch(self, msg: InboundMessage) -> None:
+        async with self._lock:  # 单用户，串行；不然两条消息会抢同一个 session
+            try:
+                response = await self._process_message(msg)
+                if response is not None:
+                    await self.bus.publish_outbound(response)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("处理 {} 时出错", msg.session_key)
+
+    # ------------------------------------------------------------------ #
+    # 对外
+    # ------------------------------------------------------------------ #
+
+    async def process_direct(
+        self,
+        content: str,
+        *,
+        session_key: str = "cli:direct",
+        channel: str = "cli",
+        chat_id: str = "direct",
+        on_progress: ProgressFn | None = None,
+    ) -> str:
+        msg = InboundMessage(channel=channel, sender_id="user", chat_id=chat_id, content=content)
+        response = await self._process_message(
+            msg, session_key=session_key, on_progress=on_progress
+        )
+        return response.content if response else ""
+
+    async def compose_proactive(
+        self,
+        *,
+        motive: str,
+        channel: str,
+        chat_id: str,
+        now: datetime | None = None,
+    ) -> str:
+        """主动开口。走同一个 session，所以它是「接着刚才说」，不是新对话。"""
+        moment = now or now_cn()
+        cue = (
+            f"（内心，他看不到）{motive}\n\n"
+            "现在说一句。不要解释你为什么说，不要写括号动作，不要旁白。"
+            "只说一句，最多两句（用 || 断开）；不必问他、不必等他回。"
+        )
+        session = self.sessions.get_or_create(f"{channel}:{chat_id}")
+        history = session.get_history(max_messages=self.config.agents.defaults.memory_window)
+        extra = self.state.context_lines(moment) if self.state else []
+        messages = self.context.build_messages(
+            history, cue, channel=channel, chat_id=chat_id, extra_lines=extra
+        )
+        final, _, all_messages = await self._run_agent_loop(messages)
+        final = await self._guard(final, messages)
+        if not final:
+            return ""
+        self._save_turn(session, all_messages, 1 + len(history) + 1)  # 跳过内心 cue
+        self.sessions.save(session)
+        self._maybe_consolidate(session)
+        return final
+
+    # ------------------------------------------------------------------ #
+    # 主流程
+    # ------------------------------------------------------------------ #
+
+    async def _process_message(
+        self,
+        msg: InboundMessage,
+        *,
+        session_key: str | None = None,
+        on_progress: ProgressFn | None = None,
+    ) -> OutboundMessage | None:
+        key = session_key or msg.session_key
+        session = self.sessions.get_or_create(key)
+        # 定时任务要投递回"当前这个会话"，所以工具得知道本轮来自哪个渠道。
+        if isinstance(cron_tool := self.tools.get("cron"), CronTool):
+            cron_tool.set_context(msg.channel, msg.chat_id)
+        text = (msg.content or "").strip()
+        if not text:
+            return None
+
+        command = text.lower()
+        if command == "/help":
+            return OutboundMessage(channel=msg.channel, chat_id=msg.chat_id, content=_HELP)
+        if command == "/new":
+            return await self._reset_session(msg, session)
+        if command.startswith("/forget"):
+            return self._forget_loop(msg, text)
+
+        now = now_cn()
+        # 必须在 note_user_message 之前取——它会把 last_active_at 刷成现在，
+        # 那样「你被关掉了三天」永远算不出来。
+        extra = self.state.context_lines(now) if self.state else []
+        if self.state is not None:
+            self.state.note_user_message(now)
+
+        history = session.get_history(max_messages=self.config.agents.defaults.memory_window)
+        messages = self.context.build_messages(
+            history, text, channel=msg.channel, chat_id=msg.chat_id, extra_lines=extra
+        )
+
+        final, _, all_messages = await self._run_agent_loop(messages, on_progress=on_progress)
+        final = await self._guard(final, messages)
+        if not final:
+            return None
+
+        self._save_turn(session, all_messages, 1 + len(history))
+        self.sessions.save(session)
+        self._maybe_consolidate(session)
+
+        parts = self.split_reply(final)
+        logger.info(
+            "回复 {}（{} 条）：{}",
+            msg.session_key,
+            len(parts),
+            " / ".join(parts)[:120],
+        )
+        return OutboundMessage(
+            channel=msg.channel,
+            chat_id=msg.chat_id,
+            content=final,
+            parts=parts,
+            metadata={
+                k: v
+                for k, v in (msg.metadata or {}).items()
+                if k in {"message_id", "sender_id"}
+            },
+        )
+
+    async def _reset_session(self, msg: InboundMessage, session: Session) -> OutboundMessage:
+        try:
+            result = await self.memory.consolidate(
+                session,
+                self.provider,
+                self.config.agents.defaults.model,
+                archive_all=True,
+            )
+            if not result.ok:
+                self.memory.append_raw_digest(session)
+        except Exception:
+            logger.exception("/new 整理失败，改为原样留档")
+            self.memory.append_raw_digest(session)
+        session.clear()
+        self.sessions.save(session)
+        return OutboundMessage(channel=msg.channel, chat_id=msg.chat_id, content="行，重新开始。")
+
+    def _forget_loop(self, msg: InboundMessage, text: str) -> OutboundMessage:
+        target = text.split(maxsplit=1)[1].strip() if len(text.split(maxsplit=1)) > 1 else ""
+        if target and self.memory.loops.resolve(loop_id=target, text=target):
+            return OutboundMessage(channel=msg.channel, chat_id=msg.chat_id, content="结掉了。")
+        return OutboundMessage(
+            channel=msg.channel, chat_id=msg.chat_id, content="没找到这条。用 /forget L3 这种。"
+        )
+
+    # ------------------------------------------------------------------ #
+    # 工具循环
+    # ------------------------------------------------------------------ #
+
+    async def _run_agent_loop(
+        self, messages: list[dict[str, Any]], on_progress: ProgressFn | None = None
+    ) -> tuple[str | None, list[str], list[dict[str, Any]]]:
+        workspace_messages = messages
+        tools_used: list[str] = []
+        final_content: str | None = None
+        iterations = max(1, self.config.agents.defaults.max_tool_iterations)
+
+        for _ in range(iterations):
+            response = await self.provider.chat(
+                messages=workspace_messages,
+                tools=self.tools.get_definitions() or None,
+                model=self.config.agents.defaults.model,
+            )
+            if response.has_tool_calls:
+                tool_calls = [
+                    {
+                        "id": call.id,
+                        "type": "function",
+                        "function": {
+                            "name": call.name,
+                            "arguments": json.dumps(call.arguments, ensure_ascii=False),
+                        },
+                    }
+                    for call in response.tool_calls
+                ]
+                workspace_messages = self.context_add_assistant(
+                    workspace_messages, response.content, tool_calls
+                )
+                for call in response.tool_calls:
+                    tools_used.append(call.name)
+                    logger.info("工具调用：{}({})", call.name, str(call.arguments)[:120])
+                    result = await self.tools.execute(call.name, call.arguments)
+                    workspace_messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": call.id,
+                            "name": call.name,
+                            "content": result,
+                        }
+                    )
+                continue
+
+            final_content = self._strip_think(response.content)
+            if response.finish_reason == "error":
+                logger.error("模型报错：{}", (response.error or "")[:160])
+                final_content = None
+                break
+            workspace_messages = self.context_add_assistant(workspace_messages, final_content)
+            break
+
+        return final_content, tools_used, workspace_messages
+
+    @staticmethod
+    def context_add_assistant(
+        messages: list[dict[str, Any]],
+        content: str | None,
+        tool_calls: list[dict[str, Any]] | None = None,
+    ) -> list[dict[str, Any]]:
+        message: dict[str, Any] = {"role": "assistant", "content": content}
+        if tool_calls:
+            message["tool_calls"] = tool_calls
+        messages.append(message)
+        return messages
+
+    # ------------------------------------------------------------------ #
+    # 人格校验
+    # ------------------------------------------------------------------ #
+
+    async def _guard(self, text: str | None, messages: list[dict[str, Any]]) -> str:
+        draft = (text or "").strip()
+        if not draft:
+            return ""
+
+        hits = guard.scan(draft)
+        if not hits:
+            return draft
+
+        logger.info("命中禁句（{}），重写一次", "、".join(hits))
+        rewritten = await self._rewrite(draft, hits, messages)
+        if rewritten:
+            draft = rewritten
+            hits = guard.scan(draft)
+            if not hits:
+                return draft
+
+        cleaned = guard.strip_offending(draft)
+        if cleaned:
+            logger.warning("重写后仍命中，删句保底：{}", "、".join(guard.scan(draft)))
+            return cleaned
+        logger.warning("重写后整句都违规，丢弃这一条")
+        return ""
+
+    async def _rewrite(
+        self, draft: str, hits: list[str], messages: list[dict[str, Any]]
+    ) -> str:
+        system = messages[0].get("content", "") if messages else ""
+        prompt = (
+            f"你刚才打算说：\n{draft}\n\n"
+            f"{guard.rewrite_note(hits)}\n\n只输出改写后的那句话，不要解释。"
+        )
+        response = await self.provider.chat(
+            messages=[
+                {"role": "system", "content": system},
+                {"role": "user", "content": prompt},
+            ],
+            model=self.config.agents.defaults.model,
+            temperature=0.8,
+        )
+        return self._strip_think(response.content) or ""
+
+    # ------------------------------------------------------------------ #
+    # 落盘
+    # ------------------------------------------------------------------ #
+
+    def _save_turn(self, session: Session, messages: list[dict[str, Any]], skip: int) -> None:
+        for message in messages[skip:]:
+            entry = dict(message)
+            role = entry.get("role")
+            content = entry.get("content")
+            if role == "assistant" and not content and not entry.get("tool_calls"):
+                continue
+            if role == "tool" and isinstance(content, str) and len(content) > self._TOOL_RESULT_MAX_CHARS:
+                entry["content"] = content[: self._TOOL_RESULT_MAX_CHARS] + "\n…（截断）"
+            elif role == "user" and isinstance(content, str):
+                stripped = ContextBuilder.strip_runtime(content)
+                if not stripped:
+                    continue
+                entry["content"] = stripped
+            entry.setdefault("timestamp", datetime.now().isoformat())
+            session.messages.append(entry)
+        session.updated_at = datetime.now()
+
+    def _maybe_consolidate(self, session: Session) -> None:
+        pending = len(session.messages) - session.last_consolidated
+        if pending < self.config.agents.defaults.consolidate_after:
+            return
+        if session.key in self._consolidating:
+            return
+        self._consolidating.add(session.key)
+
+        async def _job() -> None:
+            try:
+                await self.memory.consolidate(
+                    session,
+                    self.provider,
+                    self.config.agents.defaults.model,
+                    keep=self.config.agents.defaults.memory_window // 2,
+                )
+                self.sessions.save(session)
+            finally:
+                self._consolidating.discard(session.key)
+                current = asyncio.current_task()
+                if current is not None:
+                    self._consolidation_tasks.discard(current)
+
+        task = asyncio.create_task(_job())
+        self._consolidation_tasks.add(task)

@@ -1,0 +1,87 @@
+{
+  "agents": {
+    "defaults": {
+      "workspace": "~/.silhouette",
+      "model": "deepseek-v4.1-flash",
+      "provider": "auto",
+      "temperature": 0.85,
+      "maxTokens": 500,
+      "maxToolIterations": 4,
+      "memoryWindow": 60,
+      "consolidateAfter": 40,
+      "replyParts": 2
+    }
+  },
+  "providers": {
+    "dashscope": {
+      "apiKey": "",
+      "apiBase": "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    }
+  },
+  "channels": {
+    "sendProgress": false,
+    "onebot": {
+      "enabled": true,
+      "wsUrl": "ws://127.0.0.1:3001",
+      "httpUrl": "http://127.0.0.1:3000",
+      "accessToken": "change-me-ws-token",
+      "httpAccessToken": "change-me-http-token",
+      "allowFrom": [
+        "你的QQ号"
+      ],
+      "groupPolicy": "mention",
+      "sendProgress": false,
+      "partMinGapMs": 500,
+      "partMaxGapMs": 3000,
+      "selfId": "10001",
+      "botName": "",
+      "groupAllowFrom": [],
+      "groupDenyFrom": []
+    }
+  },
+  "health": {
+    "enabled": true,
+    "relativeUid": 0,
+    "tokenFile": "~/.mi-fitness/token.json",
+    "dbFile": "health.db",
+    "miFitnessSrc": "/opt/mi-fitness/src",
+    "dayIntervalMinutes": 30,
+    "nightIntervalMinutes": 120,
+    "backfillDays": 14,
+    "syncDays": 2,
+    "staleHours": 2
+  },
+  "proactive": {
+    "enabled": true,
+    "quietStart": "22:30",
+    "quietEnd": "07:30",
+    "allowWakeQuote": true,
+    "dailyCap": 4,
+    "tickMinMinutes": 20,
+    "tickMaxMinutes": 60,
+    "minGapMinutes": 90,
+    "quietAfterChatMinutes": 30,
+    "baseProbability": 0.14,
+    "boredomGain": 0.22
+  },
+  "persona": {
+    "name": "",
+    "gender": "",
+    "relation": "接近恋人",
+    "userAlias": "他"
+  },
+  "memory": {
+    "semanticFile": "memory/MEMORY.md",
+    "episodicFile": "memory/HISTORY.md",
+    "loopsFile": "memory/open_loops.json",
+    "semanticMaxChars": 3000,
+    "loopsInPrompt": 6
+  },
+  "tools": {
+    "enableHealthTool": true,
+    "enableMemoryTool": true,
+    "enableCronTool": true,
+    "cronMaxJobs": 20,
+    "cronStoreFile": "cron/jobs.json"
+  }
+}

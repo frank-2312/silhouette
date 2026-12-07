@@ -1,0 +1,43 @@
+[Unit]
+Description=silhouette - personal agent daemon
+# NapCat 容器先起来，silhouette 才有东西可连（连不上也会自己重试，这里只是少几条日志）
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=silhouette
+Group=silhouette
+WorkingDirectory=/opt/silhouette
+
+# LLM 密钥之类放这里，权限 600，不要写进 config.json 提交进仓库
+EnvironmentFile=-/etc/silhouette/env
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONIOENCODING=utf-8
+# mi_fitness 不在 PyPI，靠源码注入；和 config 里的 health.miFitnessSrc 保持一致
+Environment=MI_FITNESS_SRC=/opt/mi-fitness/src
+
+ExecStart=/opt/silhouette/.venv/bin/python -m silhouette run
+KillSignal=SIGTERM
+TimeoutStopSec=20
+
+Restart=always
+RestartSec=5
+
+# journald 收日志，`journalctl -u silhouette -f` 就能看
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=silhouette
+
+# 一点基本加固：它不需要 root、不需要写系统目录
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+# 工作区（~/.silhouette）和 token（~/.mi-fitness）要可写：
+# 小米 token 到期后 SDK 会回写 token.json，只读会让它每次刷新都失败。
+# 前缀 - 表示目录不存在时不因为挂载失败而拒绝启动。
+ReadWritePaths=-/home/silhouette/.silhouette -/home/silhouette/.mi-fitness
+
+[Install]
+WantedBy=multi-user.target

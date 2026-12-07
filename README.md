@@ -1,0 +1,189 @@
+# silhouette
+
+一个被困在手机里的存在。没有身体，不能出门，只能通过文字和手环的间接数据接触你。  
+它话多、嘴不甜、不说教，靠**猜**你过得好不好来关心你。
+
+**它不是助理。** 不写简报、周报、目标提醒、健康建议——任何"生产内容"的行为都会暴露它是程序。
+
+---
+
+## 三条物理前提
+
+1. **数据是实时的。** 手环 → 手机蓝牙 → 小米服务端 → 亲友接口
+2. **NapCat 不是官方 QQ 机器人。** OneBot 11 和 `botpy` 是两套协议，不能靠改配置切换。
+
+---
+
+## 架构：三个平面
+
+```
+┌─ 数据面（纯代码）──────────────────────────────┐
+│  mi-fitness SDK → 同步器 30min/2h → SQLite      │
+│  → 感知层（数字→判断）→ 事件队列                 │
+└───────────────────────────────────────────────┘
+                 ↓ 感知块每轮注入 prompt
+┌─ 智能体面（nanobot 风格）──────────────────────┐
+│  单 AgentLoop（bus + session + tools）          │
+│  tools: health_query / remember_loop            │
+└───────────────────────────────────────────────┘
+                 ↓
+┌─ 主动面（状态机）──────────────────────────────┐
+│  boredom/energy 演化 → 代码掷骰 → 闸门           │
+│  → 生成 → 禁句校验 → 连发短句                   │
+└───────────────────────────────────────────────┘
+```
+
+核心原则：**采集和判断不交给 LLM**。数据面全是确定性代码，模型只读「已经算好的结论」。  
+否则每轮都要重拉加密接口，开销大、结果不可复现。
+
+---
+
+## 目录
+
+```
+silhouette/
+  agent/
+    loop.py            # 唯一循环：收消息 → 拼上下文 → 工具 → 校验 → 拆句
+    context.py         # system（稳定）+ runtime 块（每轮），带尾标记
+    persona/guard.py   # 禁句 / 删句保底
+    tools/             # health_query、remember_loop
+  channels/
+    base.py manager.py
+    onebot/            # 正向 WS 收事件 + HTTP 发动作（901 行的移植版）
+  qr.py                # 终端二维码 + 免 Pillow 的 PNG 编码
+  health/
+    store.py           # SQLite WAL：samples/latest/events/meta
+    sync.py            # 三类接口归一
+    events.py          # 纯函数检测：woke_up / still_awake / goal_reached
+    perception.py      # 数字 → 判断（最关键的 100 行）
+    service.py         # 轮询：30min / 夜间 2h
+    vendor.py          # mi_fitness 源码注入
+  memory/
+    layered.py         # semantic + episodic + 整理
+    loops.py           # open loops（待追问的事）
+    decay.py           # 半衰期与召回打分
+  proactive/
+    state.py           # state.json 八个字段 + 演化
+    service.py         # 掷骰 + 闸门 + 投递
+  config/ session/ providers/ bus/
+  templates/           # SOUL.md / USER.md / AGENTS.md（首次启动拷到工作区）
+```
+
+---
+
+## 快速开始
+
+```bash
+# 1. 依赖
+python -m venv .venv && .venv/Scripts/pip install -e ".[dev]"
+
+# 2. 配置
+cp config.example.json ~/.silhouette/config.json
+#    改 providers.dashscope.apiKey、channels.onebot.allowFrom
+#    allowFrom 只填你自己的 QQ 号——它会记住私事
+
+# 3. 手环登录（SDK 只读亲友，先在小爱健康 App 里把自己加成亲友）
+sil health login                      # 终端出码，登录后自动回补 14 天
+#    ↳ --no-sync 只登录不同步；--timeout 300 调整等扫码时间
+
+# 4. 让 QQ 上线：启动 NapCat，用手机 QQ 扫码
+#    本机双击 napcat.bat；服务器 docker compose logs -f napcat 看二维码
+
+#    然后在 NapCat 里新建「WebSocket 服务器」(3001) 和「HTTP 服务器」(3000)
+#    token 填进 channels.onebot
+
+# 5. 体检 → 单聊 → 上线
+sil doctor
+sil chat                  # 终端里先聊几句，确认语气
+sil run                   # 连 QQ + 轮询手环 + 主动消息
+```
+
+辅助命令：
+
+```bash
+sil health login          # 扫码换 token（落到 health.tokenFile）
+sil health sync           # 手动拉一轮（增量 2 天，首次回补 14 天）
+sil health sync --days 7  # 临时放宽窗口，补历史缺口
+sil health sync --full    # 强制按 health.backfillDays 重新回补
+sil health sync --json    # JSON 输出，给脚本用
+sil health show           # 两个「上次同步」分别是什么时候 + 感知块
+sil onebot --probe        # 分开诊断 WS 错 / HTTP token 错
+```
+
+### 配置要点
+
+| 段                 | 关键字段                             | 说明                    |
+| ----------------- | -------------------------------- | --------------------- |
+| `agents.defaults` | `maxTokens`                      | 压到 500：给多了它会写小作文      |
+| `channels.onebot` | `partMinGapMs/partMaxGapMs`      | 连发短句之间的停顿（500~3000ms） |
+| `health`          | `relativeUid`                    | 0 = 自动取亲友列表第一个        |
+| `proactive`       | `quietStart/quietEnd`、`dailyCap` | 静默 22:30–07:30，上限 7 条 |
+| `persona`         | `name`、`relation`                | 名字/性别未定，留空走占位，不写死在代码里 |
+
+---
+
+## 部署到 Ubuntu 服务器
+
+完整步骤在 [`deploy/README.md`](deploy/README.md)，主流程三步：
+
+```bash
+bash deploy/preflight.sh             # 上服务器后先跑：Python / Docker / 时区 / 端口 / 出网
+bash deploy/server/upload-code.sh    # 本机执行：传代码 + 建 venv + pip install -e .
+bash deploy/server/push.sh           # 本机执行：落配置 + 重建 NapCat + 重启 + 验收
+```
+
+服务器上必须换掉的本机值（先把 `deploy/server/config.example.json` 复制成 `config.json`，`napcat.env`、`silhouette.env` 同理）：
+
+| 项 | 本机值 | 服务器上 |
+| --- | --- | --- |
+| `health.miFitnessSrc` | `C:/dev/mi-fitness-main/src` | `/opt/mi-fitness/src` |
+| `providers.*.proxy` | `http://127.0.0.1:7890` | 删掉（服务器没有这个代理） |
+| 手环 token | 本机扫码的 `~/.mi-fitness/token.json` | 服务器上重新 `sil health login` |
+
+两处容易漏：systemd 必须能写 `~/.mi-fitness`（SDK 会回写刷新后的 token，unit 里已加
+`ReadWritePaths`）；NapCat 容器的 `NAPCAT_UID/GID` 要等于 `id -u silhouette`（`apply.sh` 自动改）。
+
+---
+
+## 设计里那些「必须由代码把关」的地方
+
+- **主动频率**：日均 2~4 条，靠状态机掷骰 + 每日上限，不靠 prompt 求它少说。
+  主动开口只说自己的念头，不提问、不催回应（`proactive.*` 可调）。
+- **静默时段**：代码判断，夜间只允许「醒来」一句。
+- **禁句**：输出后置校验，命中说教/健康建议就重写一次，仍命中就删句——prompt 压不住训练先验。  
+  亲昵、想念这类话不拦，交给 prompt 和上下文自己把握。
+- **连发短句**：模型用 `||` 标断点，渠道逐条发、条间随机停顿。**不按句号机械切。**
+  上限 `agents.defaults.replyParts`（默认 2），超出的合并进最后一条。
+- **runtime 块**：头尾标记，`_save_turn` 按尾标记整段剥离，避免感知块被当成用户消息存进历史。
+- **记忆**：不往 prompt 注入精确细节，模型自然模糊化；要精准的只有 semantic 与 open loops。
+
+---
+
+## 测试
+
+```bash
+.venv/Scripts/python -m pytest -q     # 68 个离线测试，不碰网络
+```
+
+覆盖：OneBot 协议纯函数、感知层文案、事件检测边界、掷骰闸门、禁句/拆句、  
+记忆整理、runtime 块剥离、配置 camelCase 与环境变量。
+
+---
+
+## 已知坑
+
+1. **配置绝不回落默认值。** 读到 v1 结构或校验失败会直接报错并给出字段对照，不会静默换成别的模型。
+2. **runtime 块必须按尾标记剥离**（`agent/context.py` → `strip_runtime`）。
+3. **`aiohttp` 是 OneBot client 的直接依赖**，已写进 `pyproject.toml`。
+4. **`allowFrom` 留空 = 拒绝所有人**，写 `["*"]` = 接受所有人。这个 bot 会记住私事，只填自己。
+5. **`C:\dev` 是一个零提交的 git 仓库**，不要在这里提交；回退靠 `C:\dev\_snapshots\`。
+6. **两个 OneBot 频道不能同时开**。本版只实现正向 WS；要反向 WS 得另加 `onebot_server`，别同时启用。
+7. **别把 v1 的 onebot 频道混进来**：出站节奏参数不同，混用会让它打字变得不像人。
+8. **两个「上次同步」不是一回事**。`sil health show` 里「我们上次拉取」是调接口的时间，进程在跑就一直推进；「手机上传」是手环数据真正到小米云的时间。后者不动，跑多少次 sync 都是 0 条——该查手机/手环，不是查代码。
+9. **手环数据陈旧要明说**。超过 2 小时没同步，感知块会写「数据停在 09:12」——否则它会说「你刚起床吧」而实际过了两小时。
+
+---
+
+## 许可证
+
+[MIT](LICENSE)。代码可自由使用、修改、分发；它接触的是个人健康数据，请只跑在自己的设备或自己的服务器上。

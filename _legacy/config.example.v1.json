@@ -1,0 +1,62 @@
+{
+  "llm": {
+    "apiKey": "",
+    "apiKeyEnv": "DASHSCOPE_API_KEY",
+    "baseUrl": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    "model": "qwen-plus",
+    "temperature": 0.85,
+    "maxTokens": 800,
+    "timeout": 90,
+    "maxRetries": 2,
+    "proxy": null,
+    "extraHeaders": {}
+  },
+  "storage": {
+    "workspace": "~/.silhouette",
+    "dbFile": "silhouette.db",
+    "summaryFile": "profile.md"
+  },
+  "gateway": {
+    "onebot": {
+      "enabled": false,
+      "wsUrl": "ws://127.0.0.1:3001",
+      "httpUrl": "http://127.0.0.1:3000",
+      "accessToken": "",
+      "httpAccessToken": "",
+      "selfId": "",
+      "botName": "",
+      "allowFrom": [
+        "*"
+      ],
+      "groupPolicy": "open",
+      "replyToMessage": false,
+      "replyToPrivate": false,
+      "atSender": false
+    },
+    "onebotServer": {
+      "enabled": false,
+      "host": "0.0.0.0",
+      "port": 7799,
+      "path": "/ws",
+      "accessToken": "",
+      "selfId": "",
+      "botName": "",
+      "allowFrom": [
+        "*"
+      ],
+      "groupPolicy": "open",
+      "groupAllowFrom": [],
+      "groupDenyFrom": [],
+      "replyToMessage": false,
+      "replyToPrivate": false,
+      "atSender": false,
+      "splitLimit": 1200,
+      "dedupeWindowMs": 8000,
+      "minGapMs": 800,
+      "maxGapMs": 2200,
+      "maxPerMinute": 40,
+      "maxPerHour": 300,
+      "actionTimeout": 15
+    }
+  }
+}
