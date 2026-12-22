@@ -25,6 +25,7 @@ from silhouette.cron.service import CronService
 from silhouette.cron.types import CronJob
 from silhouette.health.doctor import DoctorReportService
 from silhouette.health.perception import Perception
+from silhouette.health.screentime import ScreenTimeIngest
 from silhouette.health.service import HealthService
 from silhouette.health.store import HealthStore
 from silhouette.memory.layered import LayeredMemory
@@ -69,6 +70,7 @@ class Runtime:
     proactive: ProactiveService
     cron: CronService
     health: HealthService | None = None
+    screen_time: ScreenTimeIngest | None = None
     _tasks: list[asyncio.Task] = field(default_factory=list)
 
     async def run(self) -> None:
@@ -80,6 +82,8 @@ class Runtime:
         ]
         if self.health is not None:
             self._tasks.append(asyncio.create_task(self.health.run(), name="health"))
+        if self.screen_time is not None:
+            self._tasks.append(asyncio.create_task(self.screen_time.run(), name="screentime"))
         try:
             await asyncio.gather(*self._tasks)
         except asyncio.CancelledError:
@@ -90,6 +94,8 @@ class Runtime:
         self.proactive.stop()
         if self.health is not None:
             self.health.stop()
+        if self.screen_time is not None:
+            await self.screen_time.stop()
         self.agent.stop()
         for task in self._tasks:
             task.cancel()
@@ -107,11 +113,17 @@ class Runtime:
         health = "开" if self.health is not None else "关"
         report = self.config.health.report
         report_state = "开" if (self.health is not None and report.enabled) else "关"
+        screen_time = (
+            f"开（{self.config.screen_time.host}:{self.config.screen_time.port}）"
+            if self.screen_time is not None
+            else "关"
+        )
         return (
             f"渠道：{channels}\n"
             f"模型：{self.config.agents.defaults.model}\n"
             f"工具：{tools}\n"
             f"手环数据面：{health}\n"
+            f"屏幕时间接收：{screen_time}\n"
             f"每日医生报告：{report_state}（{report.time}）\n"
             f"主动消息：{'开' if self.config.proactive.enabled else '关'}\n"
             f"定时任务：{'开' if self.config.tools.enable_cron_tool else '关'}"
@@ -168,6 +180,11 @@ def build_runtime(
     )
     health_service = (
         HealthService(config, health_store) if config.health.enabled else None
+    )
+    screen_time = (
+        ScreenTimeIngest(config.screen_time, health_store)
+        if config.screen_time.enabled
+        else None
     )
     if health_service is not None:
         health_service.doctor = DoctorReportService(config, health_store, provider)
@@ -250,4 +267,5 @@ def build_runtime(
         proactive=proactive,
         cron=cron,
         health=health_service,
+        screen_time=screen_time,
     )

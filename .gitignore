@@ -17,6 +17,10 @@ deploy/server/*.env
 deploy/server/config.json
 !deploy/server/*.example.*
 
+# Android 签名私钥，绝不进版本库（build.ps1 首次运行会本地生成）
+*.jks
+*.keystore
+
 # 会话记录与本地环境
 .workbuddy/
 .env

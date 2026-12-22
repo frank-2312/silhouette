@@ -101,10 +101,12 @@ class ContextBuilder:
         for line in extra_lines or []:
             if line:
                 lines.append(line)
-        if self.perception is not None and self.config.health.enabled:
+        if self.perception is not None and (
+            self.config.health.enabled or self.config.screen_time.enabled
+        ):
             sensed = self.perception.text(moment)
             lines.append("")
-            lines.append("【手环上传来的】")
+            lines.append("【设备上传来的】")
             if sensed:
                 lines.append(sensed)
             else:

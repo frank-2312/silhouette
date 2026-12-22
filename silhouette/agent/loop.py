@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import random
 import re
 from datetime import datetime
 from difflib import SequenceMatcher
@@ -56,6 +57,25 @@ _PROACTIVE_FALLBACK_MOTIVE = (
     "别重复之前说过的内容或句式。"
 )
 
+# 主动消息的发文节奏，每轮随机挑一个。不靠模型自觉——prompt 里只写「最多几条」时，
+# 它每次都会规规矩矩凑成两条，反而最假。权重：六成一条、两成半两条、一成半两三条。
+_SHAPE_CUES = (
+    (0.60, "这次一条就说完，别用 || 拆。"),
+    (0.25, "这次可以拆成两条（用 || 隔开），第二条短一点；不想拆就一条。"),
+    (0.15, "这次可以连着说两三条（用 || 隔开），想到哪说到哪，别排整齐。"),
+)
+
+
+def pick_shape_cue(rng: random.Random) -> str:
+    """按权重掷一次这轮主动消息的『发几条』。"""
+    roll = rng.random()
+    cumulative = 0.0
+    for weight, cue in _SHAPE_CUES:
+        cumulative += weight
+        if roll <= cumulative:
+            return cue
+    return _SHAPE_CUES[0][1]
+
 
 def normalize_for_compare(text: str) -> str:
     return _COMPARE_STRIP.sub("", str(text or "")).lower()
@@ -93,6 +113,7 @@ class AgentLoop:
         perception: Perception | None = None,
         state: StateStore | None = None,
         cron: Any | None = None,
+        rng: random.Random | None = None,
     ):
         self.bus = bus
         self.provider = provider
@@ -104,6 +125,7 @@ class AgentLoop:
         self.perception = perception
         self.state = state
         self.cron = cron
+        self.rng = rng or random.Random()
         self.context = ContextBuilder(self.workspace, config, self.memory, perception)
         self.tools = ToolRegistry()
         self._register_tools()
@@ -136,6 +158,9 @@ class AgentLoop:
 
     def split_reply(self, text: str) -> list[str]:
         return split_parts(text, limit=self.config.agents.defaults.reply_parts)
+
+    def _shape_cue(self) -> str:
+        return pick_shape_cue(self.rng)
 
     # ------------------------------------------------------------------ #
     # 生命周期
@@ -223,10 +248,11 @@ class AgentLoop:
             attempts.append(_PROACTIVE_FALLBACK_MOTIVE)
 
         for attempt, current_motive in enumerate(attempts):
+            shape = self._shape_cue()
             cue = (
                 f"（内心，他看不到）{current_motive}\n\n"
                 "现在说一句。不要解释你为什么说，不要写括号动作，不要旁白。"
-                "只说一句，最多两句（用 || 断开）；不必问他、不必等他回。"
+                f"{shape}不必问他、不必等他回。"
             )
             if attempt > 0:
                 cue = (
@@ -234,7 +260,7 @@ class AgentLoop:
                     "上一句想说的和之前说过的太像了，作废。换个完全不同的内容，"
                     "别重复之前提过的东西、句式或措辞。\n\n"
                     "现在说一句。不要解释你为什么说，不要写括号动作，不要旁白。"
-                    "只说一句，最多两句（用 || 断开）；不必问他、不必等他回。"
+                    f"{shape}不必问他、不必等他回。"
                 )
             messages = self.context.build_messages(
                 history, cue, channel=channel, chat_id=chat_id, extra_lines=extra

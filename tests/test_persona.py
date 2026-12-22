@@ -41,3 +41,24 @@ def test_rewrite_note_names_the_problem():
     note = guard.rewrite_note(["建议你", "按时吃饭"])
     assert "建议你" in note and "按时吃饭" in note and "重写" in note
     assert "甜言蜜语" not in note
+
+
+def test_reply_parts_default_allows_three():
+    from silhouette.config.schema import AgentDefaults
+
+    assert AgentDefaults().reply_parts == 3
+
+
+def test_proactive_shape_cue_varies_and_mostly_single():
+    import random
+    from collections import Counter
+
+    from silhouette.agent.loop import _SHAPE_CUES, pick_shape_cue
+
+    rng = random.Random(20261222)
+    picks = [pick_shape_cue(rng) for _ in range(600)]
+    counts = Counter(picks)
+    assert set(counts) == {cue for _, cue in _SHAPE_CUES}  # 三种都有，不会永远两条
+    single_cue = _SHAPE_CUES[0][1]
+    assert counts[single_cue] > 300  # 六成左右是「一条就说完」
+    assert counts[single_cue] > counts[_SHAPE_CUES[1][1]] > counts[_SHAPE_CUES[2][1]]

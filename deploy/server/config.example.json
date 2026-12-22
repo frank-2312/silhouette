@@ -9,7 +9,7 @@
       "maxToolIterations": 4,
       "memoryWindow": 60,
       "consolidateAfter": 40,
-      "replyParts": 2
+      "replyParts": 3
     }
   },
   "providers": {
@@ -55,6 +55,12 @@
       "time": "23:30",
       "lookbackDays": 7
     }
+  },
+  "screenTime": {
+    "enabled": true,
+    "host": "127.0.0.1",
+    "port": 8787,
+    "token": ""
   },
   "proactive": {
     "enabled": true,

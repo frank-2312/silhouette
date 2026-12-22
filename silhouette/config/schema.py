@@ -36,8 +36,11 @@ class Base(BaseModel):
 class AgentDefaults(Base):
     """单 AgentLoop 的默认参数。
 
-    ``max_tokens`` 故意压到 500 左右：这个产品的回复是 1~2 条 5~20 字的短句，
-    给多了模型就开始写小作文，一眼假。
+    ``max_tokens`` 压到 500 左右：回复以短句为主，给多了模型就容易写小作文。
+    但长度不固定：偶尔一大段也放得下，节奏靠 prompt 管，不靠砍上限。
+
+    ``reply_parts`` 是连发短句上限，3 条封顶。大部分时候模型应该只发 1 条；
+    给到 3 是为了偶发的两三条，不是让它每轮凑满。
     """
 
     workspace: str = "~/.silhouette"
@@ -48,7 +51,7 @@ class AgentDefaults(Base):
     max_tool_iterations: int = 4
     memory_window: int = 60
     consolidate_after: int = 40  # 未整理的消息攒到多少条就整理一次
-    reply_parts: int = 2  # 连发短句上限；2 条以上一眼假，代码兜底截断
+    reply_parts: int = 3  # 连发短句上限；偶尔两三条可以，每轮凑满就假了
     part_max_chars: int = 30  # 单条软上限，超了让模型自己收敛
 
 
@@ -162,6 +165,19 @@ class HealthConfig(Base):
         return Path(self.token_file).expanduser()
 
 
+class ScreenTimeConfig(Base):
+    """手机屏幕使用时间上传（最小版）：手机每小时 POST 一次当天累计快照。
+
+    监听只绑 127.0.0.1，公网由 nginx 反代；token 为空一律拒绝。
+    """
+
+    enabled: bool = False
+    host: str = "127.0.0.1"
+    port: int = 8787
+    token: str = ""
+    max_body_bytes: int = 65536
+
+
 # --------------------------------------------------------------------------- #
 # 人格 / 主动
 # --------------------------------------------------------------------------- #
@@ -259,6 +275,7 @@ class Config(BaseSettings):
     channels: ChannelsConfig = Field(default_factory=ChannelsConfig)
     providers: ProvidersConfig = Field(default_factory=ProvidersConfig)
     health: HealthConfig = Field(default_factory=HealthConfig)
+    screen_time: ScreenTimeConfig = Field(default_factory=ScreenTimeConfig, alias="screenTime")
     proactive: ProactiveConfig = Field(default_factory=ProactiveConfig)
     persona: PersonaConfig = Field(default_factory=PersonaConfig)
     memory: MemoryConfig = Field(default_factory=MemoryConfig)
@@ -268,6 +285,7 @@ class Config(BaseSettings):
         env_prefix="SILHOUETTE_",
         env_nested_delimiter="__",
         extra="ignore",
+        populate_by_name=True,
     )
 
     @property

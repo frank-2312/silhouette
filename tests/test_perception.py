@@ -74,3 +74,141 @@ def test_upstream_sync_time_wins_over_day_bucket(tmp_path):
     )
     assert "没新数据" not in text
     store.close()
+
+
+# --------------------------------------------------------------------------- #
+# 屏幕时间（手机每小时上传的当天累计）
+# --------------------------------------------------------------------------- #
+
+MIN = 60_000
+
+
+def _screen_row(day: str, total_min: int, *, received_at: int, apps=None, **extra):
+    payload = {
+        "day": day,
+        "total_ms": total_min * MIN,
+        "unlocks": extra.pop("unlocks", 0),
+        "apps": apps
+        or [{"pkg": "com.tencent.mm", "label": "微信", "ms": total_min * MIN, "launches": 3}],
+        "received_at": received_at,
+    }
+    payload.update(extra)
+    return payload
+
+
+def test_screen_time_without_wearable_still_renders(tmp_path):
+    """只有屏幕时间、还没有手环数据时，感知层也不能是空串。"""
+    store = make_store(tmp_path)
+    store.upsert_samples(0, "screen_time", [(ts(0, day=21), _screen_row("2026-11-21", 42, received_at=ts(14, day=21)))])
+    text = Perception(store, HealthConfig()).text(datetime(2026, 11, 21, 14, 30, tzinfo=TZ_CN))
+    assert "【屏幕】今天到 14:00 已用 42m" in text
+    store.close()
+
+
+def test_screen_time_today_and_yesterday_with_baseline(tmp_path):
+    store = make_store(tmp_path)
+    rows = []
+    # 11-08 .. 11-19 基线：每天 3h30m
+    for day in range(8, 20):
+        rows.append(
+            (
+                ts(0, day=day),
+                _screen_row(
+                    f"2026-11-{day:02d}",
+                    210,
+                    received_at=ts(23, day=day),
+                    apps=[{"pkg": "com.tencent.mm", "label": "微信", "ms": 210 * MIN}],
+                ),
+            )
+        )
+    # 昨天 5h，最多 B站 3h20m、微信 1h40m，最晚到 23:40
+    rows.append(
+        (
+            ts(0, day=20),
+            _screen_row(
+                "2026-11-20",
+                300,
+                received_at=ts(23, day=20),
+                unlocks=55,
+                last_use_at=ts(23, 40, day=20) * 1000,
+                apps=[
+                    {"pkg": "tv.danmaku.bili", "label": "哔哩哔哩", "ms": 200 * MIN},
+                    {"pkg": "com.tencent.mm", "label": "微信", "ms": 100 * MIN},
+                ],
+            ),
+        )
+    )
+    # 今天到 14:00：1h，凌晨 01:12 就在用
+    rows.append(
+        (
+            ts(0, day=21),
+            _screen_row(
+                "2026-11-21",
+                60,
+                received_at=ts(14, day=21),
+                unlocks=12,
+                first_use_at=ts(1, 12, day=21) * 1000,
+                apps=[
+                    {"pkg": "tv.danmaku.bili", "label": "哔哩哔哩", "ms": 50 * MIN},
+                    {"pkg": "com.tencent.mm", "label": "微信", "ms": 10 * MIN},
+                ],
+            ),
+        )
+    )
+    store.upsert_samples(0, "screen_time", rows)
+
+    text = Perception(store, HealthConfig()).text(datetime(2026, 11, 21, 14, 30, tzinfo=TZ_CN))
+    assert "【屏幕】今天到 14:00 已用 1h00m" in text
+    assert "解锁 12 次" in text and "凌晨 01:12 就在用" in text
+    assert "最多：哔哩哔哩 50m、微信 10m" in text
+
+    assert "【昨天屏幕】5h00m" in text
+    assert "近两周中位 3h30m" in text and "偏多" in text
+    assert "最多：哔哩哔哩 3h20m、微信 1h40m" in text
+    assert "最晚到 23:40" in text
+    assert "解锁 55 次" in text
+    store.close()
+
+
+def test_screen_time_yesterday_without_baseline_or_label(tmp_path):
+    store = make_store(tmp_path)
+    store.upsert_samples(
+        0,
+        "screen_time",
+        [
+            (
+                ts(0, day=20),
+                _screen_row(
+                    "2026-11-20",
+                    95,
+                    received_at=ts(22, day=20),
+                    apps=[
+                        {"pkg": "com.example.notes", "label": "", "ms": 95 * MIN},
+                        {"pkg": "com.a.tiny", "label": "小", "ms": 20_000},
+                    ],
+                ),
+            )
+        ],
+    )
+    text = Perception(store, HealthConfig()).text(datetime(2026, 11, 21, 14, 0, tzinfo=TZ_CN))
+    assert "【昨天屏幕】1h35m，最多：notes 1h35m" in text
+    assert "中位" not in text
+    assert "最晚到" not in text  # 22 点不算深夜
+    assert "小" not in text  # 不到 1 分钟的 app 不列
+    store.close()
+
+
+def test_screen_time_today_flags_stale_snapshot(tmp_path):
+    store = make_store(tmp_path)
+    store.upsert_samples(
+        0,
+        "screen_time",
+        [(ts(0, day=21), _screen_row("2026-11-21", 30, received_at=ts(8, day=21)))],
+    )
+    # 早上 9 点：4–10 点本来就不上传，不该报警
+    morning = Perception(store, HealthConfig()).text(datetime(2026, 11, 21, 9, 0, tzinfo=TZ_CN))
+    assert "数据是旧的" not in morning
+    # 下午 1 点：停在那 8 点的快照，超过 3 小时，要说清
+    afternoon = Perception(store, HealthConfig()).text(datetime(2026, 11, 21, 13, 0, tzinfo=TZ_CN))
+    assert "今天到 08:00" in afternoon and "数据是旧的" in afternoon
+    store.close()

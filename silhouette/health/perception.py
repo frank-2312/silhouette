@@ -12,7 +12,7 @@
 from __future__ import annotations
 
 import statistics
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from silhouette.config.schema import HealthConfig
@@ -63,6 +63,49 @@ def _rhr_label(current: float, baseline: float | None) -> str:
     return "正常"
 
 
+def _screen_label(minutes: float, baseline: float) -> str:
+    diff = minutes - baseline
+    margin = max(30.0, baseline * 0.25)
+    if diff >= margin:
+        return "偏多"
+    if diff <= -margin:
+        return "偏少"
+    return "差不多"
+
+
+def _fmt_screen_ms(ms: int) -> str:
+    """不足一分钟别写成 0m，否则「今天已用 0m」看着像没数据。"""
+    if ms < 60_000:
+        return "不到 1m" if ms > 0 else "0m"
+    return fmt_minutes(ms // 60_000)
+
+
+def _app_name(app: dict[str, Any]) -> str:
+    label = str(app.get("label") or "").strip()
+    if label:
+        return label[:14] + ("…" if len(label) > 14 else "")
+    pkg = str(app.get("pkg") or "")
+    short = pkg.rsplit(".", 1)[-1] or pkg
+    return short[:14]
+
+
+def _top_apps(row: dict[str, Any], limit: int = 2) -> list[str]:
+    apps = row.get("apps")
+    if not isinstance(apps, list):
+        return []
+    bits: list[str] = []
+    for app in apps:
+        if not isinstance(app, dict):
+            continue
+        ms = int(app.get("ms") or 0)
+        if ms < 60_000:
+            continue
+        bits.append(f"{_app_name(app)} {fmt_minutes(ms // 60_000)}")
+        if len(bits) >= limit:
+            break
+    return bits
+
+
 class Perception:
     def __init__(self, store: HealthStore, config: HealthConfig):
         self.store = store
@@ -74,7 +117,8 @@ class Perception:
         moment = now or now_cn()
         now_ts = int(moment.timestamp())
         latest = self.store.all_latest()
-        if not latest and not self.store.samples("sleep", limit=1):
+        has_screen = bool(self.store.samples("screen_time", limit=1))
+        if not latest and not has_screen and not self.store.samples("sleep", limit=1):
             return ""
 
         lines: list[str] = []
@@ -93,6 +137,7 @@ class Perception:
         week_line = self._week_line(now_ts)
         if week_line:
             lines.append(week_line)
+        lines.extend(self._screen_lines(moment, now_ts))
 
         stale_line = self._stale_line(latest, now_ts)
         if stale_line:
@@ -196,6 +241,87 @@ class Perception:
             return f"【近一周】平均睡 {fmt_minutes(recent)}/天（和前一周差不多）"
         trend = "少" if delta < 0 else "多"
         return f"【近一周】平均睡 {fmt_minutes(recent)}/天（比前一周{trend} {fmt_minutes(abs(delta))}）"
+
+    # ------------------------------------------------------------------ #
+    # 屏幕时间（手机每小时上传的当天累计快照）
+    # ------------------------------------------------------------------ #
+
+    def _screen_lines(self, now: datetime, now_ts: int) -> list[str]:
+        rows = self.store.samples("screen_time", limit=20)
+        if not rows:
+            return []
+        by_day = {str(row.get("day") or ""): row for row in rows if row.get("day")}
+        today = now.strftime("%Y-%m-%d")
+        yesterday = (now.date() - timedelta(days=1)).isoformat()
+
+        lines: list[str] = []
+        today_row = by_day.get(today)
+        if today_row is not None:
+            lines.append(self._screen_today_line(today_row, now, now_ts))
+
+        yesterday_row = by_day.get(yesterday)
+        if yesterday_row is not None:
+            baseline = _median(
+                [
+                    float(row.get("total_ms") or 0) / 60_000
+                    for day, row in by_day.items()
+                    if day < yesterday and float(row.get("total_ms") or 0) > 0
+                ]
+            )
+            lines.append(self._screen_yesterday_line(yesterday_row, baseline))
+        return [line for line in lines if line]
+
+    def _screen_today_line(self, row: dict[str, Any], now: datetime, now_ts: int) -> str:
+        total_ms = int(row.get("total_ms") or 0)
+        received_at = int(row.get("received_at") or 0)
+        cutoff = fmt_clock(received_at) if received_at else now.strftime("%H:%M")
+        used = _fmt_screen_ms(total_ms)
+
+        bits = [f"【屏幕】今天到 {cutoff} 已用 {used}"]
+        inner: list[str] = []
+        unlocks = int(row.get("unlocks") or 0)
+        if unlocks > 0:
+            inner.append(f"解锁 {unlocks} 次")
+        first_use = int(row.get("first_use_at") or 0)
+        if first_use:
+            first_hour = datetime.fromtimestamp(first_use / 1000, tz=TZ_CN).hour
+            if first_hour < 5:
+                inner.append(f"凌晨 {fmt_clock(first_use / 1000)} 就在用")
+        # 4:00–10:00 本来就不上传；白天或夜里隔了 3 小时还没新快照才说停在几点
+        if (
+            received_at
+            and (now.hour >= 12 or now.hour <= 3)
+            and now_ts - received_at > 3 * 3600
+        ):
+            inner.append("数据是旧的")
+        if inner:
+            bits.append("（" + "，".join(inner) + "）")
+        top = _top_apps(row, limit=2)
+        if top:
+            bits.append("，最多：" + "、".join(top))
+        return "".join(bits)
+
+    def _screen_yesterday_line(
+        self, row: dict[str, Any], baseline_ms_minutes: float | None
+    ) -> str:
+        total_ms = int(row.get("total_ms") or 0)
+        minutes = total_ms / 60_000
+        bits = [f"【昨天屏幕】{_fmt_screen_ms(total_ms)}"]
+        if baseline_ms_minutes:
+            label = _screen_label(minutes, baseline_ms_minutes)
+            bits.append(f"（近两周中位 {fmt_minutes(baseline_ms_minutes)}，{label}）")
+        top = _top_apps(row, limit=2)
+        if top:
+            bits.append("，最多：" + "、".join(top))
+        last_use = int(row.get("last_use_at") or 0)
+        if last_use:
+            last_hour = datetime.fromtimestamp(last_use / 1000, tz=TZ_CN).hour
+            if last_hour >= 23 or last_hour < 4:
+                bits.append(f"，最晚到 {fmt_clock(last_use / 1000)}")
+        unlocks = int(row.get("unlocks") or 0)
+        if unlocks > 0:
+            bits.append(f"，解锁 {unlocks} 次")
+        return "".join(bits)
 
     @staticmethod
     def _day_ts(day: str) -> int:
