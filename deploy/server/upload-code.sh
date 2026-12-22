@@ -9,7 +9,7 @@
 # 第一次部署先 upload-code，再 push；以后改代码只需 upload-code。
 set -euo pipefail
 
-HOST="${SILHOUETTE_HOST:-root@<服务器IP>}"
+HOST="${SILHOUETTE_HOST:?请先设置 SILHOUETTE_HOST=root@<服务器IP>}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 STAGE=/tmp/sil-src
 INDEX="${PIP_INDEX_URL:-https://mirrors.aliyun.com/pypi/simple/}"

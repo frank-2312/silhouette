@@ -78,7 +78,7 @@ bash deploy/server/upload-code.sh           # 真传
 
 脚本做的事：tar 管道上传（不依赖 rsync）→ 整包替换 `/opt/silhouette/silhouette`
 （删掉的模块不会留在服务器上）→ 建 `.venv` → `pip install -e .`。
-默认目标是脚本顶部的 `root@<服务器IP>`，用 `SILHOUETTE_HOST=root@1.2.3.4` 覆盖。
+不写死目标主机，用 `SILHOUETTE_HOST=root@<服务器IP>` 指定（未设置时脚本直接报错退出）。
 镜像源默认阿里云，可用 `PIP_INDEX_URL=https://pypi.org/simple` 改。
 
 `C://dev//silhouette` **不是独立 git 仓库**（README 里提过 `C://dev` 本身是个仓库），

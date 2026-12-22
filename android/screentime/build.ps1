@@ -18,7 +18,8 @@ $classes = Join-Path $build 'classes'
 $dexDir = Join-Path $build 'dex'
 $dist = Join-Path $here 'dist'
 $keystore = Join-Path $here 'keystore.jks'
-$ksPass = '<SILHOUETTE_KS_PASS>'
+$ksPass = $env:SILHOUETTE_KS_PASS
+if (-not $ksPass) { throw '请先设置环境变量 SILHOUETTE_KS_PASS（keystore 密码不写进源码）' }
 $apkName = 'silhouette-screentime.apk'
 
 foreach ($d in @($build, $classes, $dexDir, $dist)) {

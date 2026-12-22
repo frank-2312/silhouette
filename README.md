@@ -192,8 +192,8 @@ perception：「【屏幕】今天到 HH:MM 已用…」「【昨天屏幕】…
 
 - 服务器只收一条按天 JSON，不聚合、不轮询、不调模型；每天 1 行，一年不到 2MB。
   同一天反复上传就是覆盖同一行，天然幂等——手机端不需要重试队列。
-- 手机端默认直连 `https://<服务器IP>/ingest/screen-time`（域名未备案会被阿里云拦），
-  用证书公钥 pin 代替域名校验；token 在 `screenTime.token`，两边一致。
+- 手机端在 App 界面手动填服务器地址 `https://<你的服务器IP>/ingest/screen-time` 和 token；
+  直连 IP 时用证书公钥 pin 代替域名校验，token 与服务端 `screenTime.token` 保持一致。
 - 新机器部署时 nginx 要加一段 `location = /ingest/screen-time` 反代到 127.0.0.1:8787，
   `client_max_body_size 64k`；配置里 `screenTime.enabled=true` 且 token 非空。
 - 重新打 APK：`powershell -NoProfile -ExecutionPolicy Bypass -File android\screentime\build.ps1`

@@ -4,7 +4,7 @@
 #   bash deploy/server/push.sh --check  # 只做本地校验，不联网
 set -euo pipefail
 
-HOST="${SILHOUETTE_HOST:-root@<服务器IP>}"
+HOST="${SILHOUETTE_HOST:?请先设置 SILHOUETTE_HOST=root@<服务器IP>}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 STAGE=/tmp/sil-deploy
 FILES=(config.json napcat.env silhouette.env docker-compose.yml apply.sh)
