@@ -56,7 +56,8 @@ silhouette/
     sync.py            # 三类接口归一
     events.py          # 纯函数检测：woke_up / still_awake / goal_reached
     perception.py      # 数字 → 判断（最关键的 100 行）
-    service.py         # 轮询：30min / 夜间 2h
+    doctor.py          # 每日医生报告：代码算事实/基线/初筛，模型写成医生口吻
+    service.py         # 轮询：30min / 夜间 2h + 每日报告调度
     vendor.py          # mi_fitness 源码注入
   memory/
     layered.py         # semantic + episodic + 整理
@@ -116,7 +117,7 @@ sil onebot --probe        # 分开诊断 WS 错 / HTTP token 错
 | ----------------- | -------------------------------- | --------------------- |
 | `agents.defaults` | `maxTokens`                      | 压到 500：给多了它会写小作文      |
 | `channels.onebot` | `partMinGapMs/partMaxGapMs`      | 连发短句之间的停顿（500~3000ms） |
-| `health`          | `relativeUid`                    | 0 = 自动取亲友列表第一个        |
+| `health`          | `relativeUid`、`report.*`         | 0 = 自动取亲友列表第一个；报告默认每天 23:30 |
 | `proactive`       | `quietStart/quietEnd`、`dailyCap` | 静默 22:30–07:30，上限 7 条 |
 | `persona`         | `name`、`relation`                | 名字/性别未定，留空走占位，不写死在代码里 |
 
@@ -149,6 +150,14 @@ bash deploy/server/push.sh           # 本机执行：落配置 + 重建 NapCat 
 
 - **主动频率**：日均 2~4 条，靠状态机掷骰 + 每日上限，不靠 prompt 求它少说。
   主动开口只说自己的念头，不提问、不催回应（`proactive.*` 可调）。
+- **防复读**：`compose_proactive` 生成后和最近几条自己说过的话比对（忽略标点/空白，
+  包含关系或字符相似度过高算复读）；太像就换一个 motive 重写一次，还像就跳过这轮，
+  不写进历史。`unanswered` 的提示改成随机模糊短句，不再反复喂同一个计数锚点。
+- **每日医生报告**：`health.doctor` 纯代码汇总昨晚睡眠、昨日活动、静息心率基线、
+  血氧/体重/血压、数据新鲜度与缺失项，并给出初筛信号；模型仅按全科医生 prompt
+  写成 350~550 字报告。默认每天首个晚于 `health.report.time`（23:30）的同步 tick
+  发送一次到最近活跃会话，同时在 `reports/YYYY-MM-DD.md` 留档；与陪伴人格的
+  session/禁句校验完全隔离。
 - **静默时段**：代码判断，夜间只允许「醒来」一句。
 - **禁句**：输出后置校验，命中说教/健康建议就重写一次，仍命中就删句——prompt 压不住训练先验。  
   亲昵、想念这类话不拦，交给 prompt 和上下文自己把握。
@@ -162,11 +171,11 @@ bash deploy/server/push.sh           # 本机执行：落配置 + 重建 NapCat 
 ## 测试
 
 ```bash
-.venv/Scripts/python -m pytest -q     # 68 个离线测试，不碰网络
+.venv/Scripts/python -m pytest -q     # 95 个离线测试，不碰网络
 ```
 
-覆盖：OneBot 协议纯函数、感知层文案、事件检测边界、掷骰闸门、禁句/拆句、  
-记忆整理、runtime 块剥离、配置 camelCase 与环境变量。
+覆盖：OneBot 协议纯函数、感知层文案、事件检测边界、掷骰闸门、禁句/拆句、
+主动防复读、医生报告事实汇总/调度/投递、记忆整理、runtime 块剥离、配置 camelCase 与环境变量。
 
 ---
 

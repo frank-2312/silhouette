@@ -49,7 +49,12 @@
     "nightIntervalMinutes": 120,
     "backfillDays": 14,
     "syncDays": 2,
-    "staleHours": 2
+    "staleHours": 2,
+    "report": {
+      "enabled": true,
+      "time": "23:30",
+      "lookbackDays": 7
+    }
   },
   "proactive": {
     "enabled": true,

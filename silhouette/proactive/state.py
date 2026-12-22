@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import random
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
@@ -62,10 +63,29 @@ def _diurnal_energy(moment: datetime) -> float:
     return max(0.08, min(1.0, 0.18 + 0.8 * max(morning, evening)))
 
 
+# 连续几条没等到回应时，给模型一个很轻的底色，但不重复同一个锚点。
+# 不写具体条数，也不写「没等到他回」这种会诱导模型去追账的句子。
+_UNANSWERED_LINES = (
+    "过了一会儿没人接话，你也习惯了",
+    "周围安静着，你没再等什么",
+    "这几句都落在空处，随它去",
+    "安静了一阵，不提也罢",
+    "自言自语了几句，你心里有数",
+    "没人应声，你也没往心里去",
+)
+
+
 class StateStore:
-    def __init__(self, path: Path, config: ProactiveConfig | None = None):
+    def __init__(
+        self,
+        path: Path,
+        config: ProactiveConfig | None = None,
+        *,
+        rng: random.Random | None = None,
+    ):
         self.path = Path(path).expanduser()
         self.config = config or ProactiveConfig()
+        self._rng = rng or random.Random()
         ensure_dir(self.path.parent)
         self.state = self._load()
         self._opened_at = now_cn()
@@ -187,7 +207,8 @@ class StateStore:
         elif user_gap > 600:
             lines.append(f"他上次说话是 {fmt_gap(user_gap)}前")
         if self.state.unanswered >= 2:
-            lines.append(f"你连着 {self.state.unanswered} 条没等到他回（别提这事，也别不高兴）")
+            # 每次换一种模糊说法，不给模型同一个可复读的锚点
+            lines.append(self._rng.choice(_UNANSWERED_LINES))
         if self.state.boredom > 0.7:
             lines.append("你很无聊，无聊到想找点话说")
         elif self.state.boredom < 0.2:

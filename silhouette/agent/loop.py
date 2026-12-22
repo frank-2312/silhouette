@@ -18,6 +18,7 @@ import asyncio
 import json
 import re
 from datetime import datetime
+from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
@@ -47,6 +48,33 @@ _HELP = (
     "/forget <id> —— 结掉一个待追问的事\n"
     "/help —— 看命令"
 )
+
+# 比对「是不是在复读」时忽略空白和标点；模型换个标点不算换了句话
+_COMPARE_STRIP = re.compile(r"[\s\u3000，。！？、；：,.!?;:\"'“”‘’（）()\[\]【】《》<>~～·…\-—_|｜]+")
+_PROACTIVE_FALLBACK_MOTIVE = (
+    "刚才那个念头先放下。换一个完全不同方向、毫不相干的念头，"
+    "别重复之前说过的内容或句式。"
+)
+
+
+def normalize_for_compare(text: str) -> str:
+    return _COMPARE_STRIP.sub("", str(text or "")).lower()
+
+
+def is_similar_text(a: str, b: str, *, threshold: float = 0.62) -> bool:
+    """两句是不是像到算复读：完全相同、包含关系、或字符序列高度相似。"""
+    left = normalize_for_compare(a)
+    right = normalize_for_compare(b)
+    if not left or not right:
+        return False
+    if left == right:
+        return True
+    shorter, longer = sorted((left, right), key=len)
+    if len(shorter) >= 6 and shorter in longer:
+        return True
+    if len(shorter) < 4:
+        return False
+    return SequenceMatcher(None, left, right).ratio() >= threshold
 
 
 class AgentLoop:
@@ -174,28 +202,73 @@ class AgentLoop:
         channel: str,
         chat_id: str,
         now: datetime | None = None,
+        fallback_motive: str | None = None,
     ) -> str:
-        """主动开口。走同一个 session，所以它是「接着刚才说」，不是新对话。"""
+        """主动开口。走同一个 session，所以它是「接着刚才说」，不是新对话。
+
+        防复读：生成后先和最近几条「自己说过的话」比对；太像就换个念头重试一次，
+        还像就这一轮不说（不写进历史，免得把模型自己越锁越死）。
+        """
         moment = now or now_cn()
-        cue = (
-            f"（内心，他看不到）{motive}\n\n"
-            "现在说一句。不要解释你为什么说，不要写括号动作，不要旁白。"
-            "只说一句，最多两句（用 || 断开）；不必问他、不必等他回。"
-        )
         session = self.sessions.get_or_create(f"{channel}:{chat_id}")
         history = session.get_history(max_messages=self.config.agents.defaults.memory_window)
         extra = self.state.context_lines(moment) if self.state else []
-        messages = self.context.build_messages(
-            history, cue, channel=channel, chat_id=chat_id, extra_lines=extra
-        )
-        final, _, all_messages = await self._run_agent_loop(messages)
-        final = await self._guard(final, messages)
-        if not final:
-            return ""
-        self._save_turn(session, all_messages, 1 + len(history) + 1)  # 跳过内心 cue
-        self.sessions.save(session)
-        self._maybe_consolidate(session)
-        return final
+        recent_own = self._recent_own_texts(session)
+
+        attempts = [motive]
+        retry_motive = fallback_motive or _PROACTIVE_FALLBACK_MOTIVE
+        if retry_motive and retry_motive != motive:
+            attempts.append(retry_motive)
+        elif not fallback_motive:
+            attempts.append(_PROACTIVE_FALLBACK_MOTIVE)
+
+        for attempt, current_motive in enumerate(attempts):
+            cue = (
+                f"（内心，他看不到）{current_motive}\n\n"
+                "现在说一句。不要解释你为什么说，不要写括号动作，不要旁白。"
+                "只说一句，最多两句（用 || 断开）；不必问他、不必等他回。"
+            )
+            if attempt > 0:
+                cue = (
+                    f"（内心，他看不到）{current_motive}\n\n"
+                    "上一句想说的和之前说过的太像了，作废。换个完全不同的内容，"
+                    "别重复之前提过的东西、句式或措辞。\n\n"
+                    "现在说一句。不要解释你为什么说，不要写括号动作，不要旁白。"
+                    "只说一句，最多两句（用 || 断开）；不必问他、不必等他回。"
+                )
+            messages = self.context.build_messages(
+                history, cue, channel=channel, chat_id=chat_id, extra_lines=extra
+            )
+            final, _, all_messages = await self._run_agent_loop(messages)
+            final = await self._guard(final, messages)
+            if not final:
+                continue
+            if any(is_similar_text(final, old) for old in recent_own):
+                logger.info("主动消息和之前说过的太像，换念头重试：{}", final[:40])
+                continue
+            self._save_turn(session, all_messages, 1 + len(history) + 1)  # 跳过内心 cue
+            if session.messages and session.messages[-1].get("role") == "assistant":
+                session.messages[-1]["proactive"] = True
+            self.sessions.save(session)
+            self._maybe_consolidate(session)
+            return final
+        logger.info("主动消息两次都像复读，这一轮跳过")
+        return ""
+
+    @staticmethod
+    def _recent_own_texts(session: Session, limit: int = 12) -> list[str]:
+        """最近几条自己说过的话（含尚未带标记的旧主动消息），用于防复读。"""
+        texts: list[str] = []
+        for message in reversed(session.messages):
+            if message.get("role") != "assistant":
+                continue
+            content = str(message.get("content") or "").strip()
+            if not content:
+                continue
+            texts.append(content)
+            if len(texts) >= limit:
+                break
+        return texts
 
     # ------------------------------------------------------------------ #
     # 主流程

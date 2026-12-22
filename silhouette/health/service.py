@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Awaitable, Callable
 from datetime import datetime
+from typing import TYPE_CHECKING
 
 from loguru import logger
 
@@ -21,7 +23,12 @@ from silhouette.config.schema import Config
 from silhouette.health.events import HealthEvent, Snapshot, detect_events
 from silhouette.health.store import HealthStore
 from silhouette.health.sync import HealthAuthError, HealthSync
-from silhouette.utils import now_cn
+from silhouette.utils import TZ_CN, now_cn
+
+if TYPE_CHECKING:
+    from silhouette.health.doctor import DoctorReportService
+
+ReportFn = Callable[[str, str], Awaitable[bool | None]]
 
 
 class HealthService:
@@ -31,11 +38,15 @@ class HealthService:
         store: HealthStore,
         sync: HealthSync | None = None,
         *,
+        doctor: "DoctorReportService | None" = None,
+        on_report: ReportFn | None = None,
         now_fn=now_cn,
     ):
         self.config = config
         self.store = store
         self.sync = sync or HealthSync(config, store)
+        self.doctor = doctor
+        self.on_report = on_report
         self.now_fn = now_fn
         self._running = False
         self._stop = asyncio.Event()
@@ -118,6 +129,33 @@ class HealthService:
 
     # ------------------------------------------------------------------ #
 
+    async def maybe_report(self, moment: datetime | None = None) -> bool:
+        """到点且今天还没发过，就生成并投递每日医生报告。"""
+        report_cfg = self.config.health.report
+        if not report_cfg.enabled or self.doctor is None or self.on_report is None:
+            return False
+        now = moment or self.now_fn()
+        local = now.astimezone(TZ_CN)
+        day = local.strftime("%Y-%m-%d")
+        if self.store.meta("doctor_report_day", "") == day:
+            return False
+        if local.time() < report_cfg.report_time:
+            return False
+        text = await self.doctor.generate(now)
+        if not text:
+            return False
+        sent = await self.on_report(text, day)
+        if sent is False:
+            return False
+        self.store.set_meta("doctor_report_day", day)
+        self.store.set_meta("doctor_report_at", str(int(now.timestamp())))
+        logger.info(
+            "每日医生报告已排队（{}）：{}",
+            day,
+            text[:40].replace("\n", " "),
+        )
+        return True
+
     async def run(self) -> None:
         if not self.config.health.enabled:
             logger.info("手环数据面未启用")
@@ -135,6 +173,12 @@ class HealthService:
                 raise
             except Exception:
                 logger.exception("手环轮询出错")
+            try:
+                await self.maybe_report()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("每日医生报告出错（下一轮再试）")
             try:
                 await asyncio.wait_for(self._stop.wait(), timeout=self.interval_seconds())
             except asyncio.TimeoutError:

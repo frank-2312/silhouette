@@ -124,6 +124,25 @@ class ChannelsConfig(Base):
 # --------------------------------------------------------------------------- #
 
 
+class DoctorReportConfig(Base):
+    """每日医生报告。陪伴人格和医生是两套 prompt，别混。"""
+
+    enabled: bool = True
+    time: str = "23:30"  # 当天第一次同步 tick 晚于这个点就生成并发送
+    lookback_days: int = 7
+    temperature: float = 0.35
+    max_tokens: int = 1200
+
+    @staticmethod
+    def _parse(value: str) -> time:
+        hour, _, minute = str(value).partition(":")
+        return time(int(hour), int(minute or 0))
+
+    @property
+    def report_time(self) -> time:
+        return self._parse(self.time)
+
+
 class HealthConfig(Base):
     enabled: bool = False
     relative_uid: int = 0  # 0 = 取亲友列表里的第一个
@@ -137,6 +156,7 @@ class HealthConfig(Base):
     sync_days: int = 2
 
     stale_hours: float = 2.0  # 超过这个时间没更新，感知块要明说陈旧
+    report: DoctorReportConfig = Field(default_factory=DoctorReportConfig)
 
     def token_path(self) -> Path:
         return Path(self.token_file).expanduser()

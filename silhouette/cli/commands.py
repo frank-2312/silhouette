@@ -434,6 +434,46 @@ def health_show(
     store.close()
 
 
+@health_app.command("report")
+def health_report(
+    config: str | None = typer.Option(None, "--config", "-c", help="配置文件路径"),
+    save: bool = typer.Option(False, "--save", help="同时写入 工作区/reports/YYYY-MM-DD.md"),
+) -> None:
+    """预览今天的医生视角健康报告（只打印，不发 QQ）。"""
+    from silhouette.health.doctor import DoctorReportService
+    from silhouette.health.store import HealthStore
+    from silhouette.providers import build_provider
+    from silhouette.utils import now_cn
+
+    cfg = _load(config)
+    workspace = ensure_workspace(cfg.workspace_path)
+    store = HealthStore(workspace / cfg.health.db_file)
+    provider = build_provider(cfg)
+    moment = now_cn()
+    day = moment.strftime("%Y-%m-%d")
+
+    async def _main() -> str:
+        try:
+            return await DoctorReportService(cfg, store, provider).generate(moment)
+        finally:
+            await provider.close()
+
+    try:
+        text = asyncio.run(_main())
+    finally:
+        store.close()
+    if not text:
+        console.print("[yellow]现在没有可用（或足够新）的手环数据，生成不了报告。[/yellow]")
+        raise typer.Exit(code=1)
+    console.print(text)
+    if save:
+        reports = workspace / "reports"
+        reports.mkdir(parents=True, exist_ok=True)
+        target = reports / f"{day}.md"
+        target.write_text(text + "\n", encoding="utf-8")
+        console.print(f"[dim]已写入 {target}[/dim]")
+
+
 # --------------------------------------------------------------------------- #
 # onebot
 # --------------------------------------------------------------------------- #

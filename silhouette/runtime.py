@@ -23,6 +23,7 @@ from silhouette.config.paths import ensure_workspace, sync_workspace_templates
 from silhouette.config.schema import Config
 from silhouette.cron.service import CronService
 from silhouette.cron.types import CronJob
+from silhouette.health.doctor import DoctorReportService
 from silhouette.health.perception import Perception
 from silhouette.health.service import HealthService
 from silhouette.health.store import HealthStore
@@ -104,11 +105,14 @@ class Runtime:
         channels = ", ".join(self.channels.enabled_channels) or "仅 CLI"
         tools = ", ".join(self.agent.tools.names()) or "无"
         health = "开" if self.health is not None else "关"
+        report = self.config.health.report
+        report_state = "开" if (self.health is not None and report.enabled) else "关"
         return (
             f"渠道：{channels}\n"
             f"模型：{self.config.agents.defaults.model}\n"
             f"工具：{tools}\n"
             f"手环数据面：{health}\n"
+            f"每日医生报告：{report_state}（{report.time}）\n"
             f"主动消息：{'开' if self.config.proactive.enabled else '关'}\n"
             f"定时任务：{'开' if self.config.tools.enable_cron_tool else '关'}"
             f"（{self.cron.status()['jobs']} 条）\n"
@@ -165,6 +169,34 @@ def build_runtime(
     health_service = (
         HealthService(config, health_store) if config.health.enabled else None
     )
+    if health_service is not None:
+        health_service.doctor = DoctorReportService(config, health_store, provider)
+
+        async def on_doctor_report(text: str, day: str) -> bool:
+            """医生报告发到最近活跃会话，同时在 reports/ 留一份文本。"""
+            target = proactive.pick_target()
+            if target is None:
+                logger.warning("每日医生报告找不到投递目标，稍后重试")
+                return False
+            channel, chat_id = target
+            try:
+                reports_dir = workspace / "reports"
+                reports_dir.mkdir(parents=True, exist_ok=True)
+                (reports_dir / f"{day}.md").write_text(text + "\n", encoding="utf-8")
+            except OSError as exc:
+                logger.warning("医生报告写入工作区失败：{}", exc)
+            await bus.publish_outbound(
+                OutboundMessage(
+                    channel=channel,
+                    chat_id=chat_id,
+                    content=text,
+                    parts=[text],
+                    metadata={"_doctor_report": True, "date": day},
+                )
+            )
+            return True
+
+        health_service.on_report = on_doctor_report
 
     async def on_cron_job(job: CronJob) -> str | None:
         """到点把那句话发回原会话；照走人格校验和连发拆分。"""

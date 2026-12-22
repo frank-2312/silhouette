@@ -45,6 +45,17 @@ _MOTIVES = {
     ),
 }
 
+# 和刚说过的话撞车时，换一个方向重生成；再撞就跳过这一轮
+_ALT_MOTIVES = {
+    "woke_up": "换个跟起床无关的念头：随口说一件自己的小事，别用问候语，也别重复之前说过的内容。",
+    "still_awake": "换个跟熬夜无关的念头：说点别的、完全不相干的事，别重复之前说过的内容。",
+    "goal_reached": "说点跟步数无关的、你自己的念头，别重复之前说过的内容。",
+    "idle": (
+        "刚才那个念头先放下。换一个完全不相干的方向——另一件事、另一种情绪，"
+        "别重复之前说过的内容、物件或句式。"
+    ),
+}
+
 
 class ProactiveService:
     def __init__(
@@ -165,11 +176,13 @@ class ProactiveService:
         motive = _MOTIVES.get(kind, _MOTIVES["idle"])
         text = await self.agent.compose_proactive(
             motive=motive,
+            fallback_motive=_ALT_MOTIVES.get(kind, _ALT_MOTIVES["idle"]),
             channel=target[0],
             chat_id=target[1],
             now=now,
         )
         if not text:
+            logger.info("主动消息本轮跳过（没有新话可说或生成失败）")
             return False
 
         parts = self.agent.split_reply(text)
