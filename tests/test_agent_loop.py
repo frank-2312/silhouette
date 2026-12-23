@@ -55,20 +55,13 @@ async def test_reply_is_split_by_marker(tmp_path):
     assert response.content == "又没睡||你他妈是不是不想活了"
 
 
-async def test_advice_triggers_one_rewrite(tmp_path):
-    provider = FakeProvider(["建议你早点睡", "活该"])
+async def test_reply_is_sent_as_written_without_guard_rewrite(tmp_path):
+    provider = FakeProvider(["建议你早点睡"])
     agent = build(tmp_path, provider)
     response = await agent._process_message(msg("我好累"))
     assert response is not None
-    assert response.content == "活该"
-    assert len(provider.calls) == 2
-
-
-async def test_advice_line_is_dropped_when_rewrite_fails(tmp_path):
-    provider = FakeProvider(["建议你多喝热水。", "早点睡，注意身体。"])
-    agent = build(tmp_path, provider)
-    response = await agent._process_message(msg("晚安"))
-    assert response is None  # 整句违规，宁可不说
+    assert response.content == "建议你早点睡"
+    assert len(provider.calls) == 1
 
 
 async def test_runtime_block_not_saved_as_user_message(tmp_path):

@@ -39,6 +39,11 @@ public final class MainActivity extends Activity {
         super.onResume();
         if (UsageCollector.hasPermission(this)) {
             Scheduler.scheduleNext(this);
+            // 系统把后台闹钟压住了的时候，打开 App 顺手补一次最近的账
+            if (System.currentTimeMillis() - prefs.lastTime() > 30 * 60 * 1000L) {
+                uploadNow();
+                return;
+            }
         }
         refresh();
     }

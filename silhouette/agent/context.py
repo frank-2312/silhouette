@@ -111,7 +111,7 @@ class ContextBuilder:
                 lines.append(sensed)
             else:
                 lines.append("（什么都没有。可能是没同步，也可能他今天还没戴表。）")
-                lines.append("不知道就说不知道，别编数字。")
+                lines.append("没看到就坦白说没看到，只说真感觉到的东西。")
         return "\n".join(
             [self._RUNTIME_CONTEXT_TAG, *lines, self._RUNTIME_CONTEXT_END]
         )

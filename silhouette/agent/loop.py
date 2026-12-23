@@ -8,7 +8,7 @@
 1. 从 bus 收消息、按 session 取历史
 2. 拼上下文（system + 历史 + 本轮 runtime 块）
 3. 跑工具循环
-4. 出站前过人格校验（禁句）、按标记拆成连发短句
+4. 按标记拆成连发短句
 5. 存历史、定期整理记忆
 """
 
@@ -26,7 +26,6 @@ from typing import Any, Awaitable, Callable
 from loguru import logger
 
 from silhouette.agent.context import ContextBuilder
-from silhouette.agent.persona import guard
 from silhouette.agent.tools.base import ToolRegistry
 from silhouette.agent.tools.cron import CronTool
 from silhouette.agent.tools.health import HealthQueryTool
@@ -53,16 +52,15 @@ _HELP = (
 # 比对「是不是在复读」时忽略空白和标点；模型换个标点不算换了句话
 _COMPARE_STRIP = re.compile(r"[\s\u3000，。！？、；：,.!?;:\"'“”‘’（）()\[\]【】《》<>~～·…\-—_|｜]+")
 _PROACTIVE_FALLBACK_MOTIVE = (
-    "刚才那个念头先放下。换一个完全不同方向、毫不相干的念头，"
-    "别重复之前说过的内容或句式。"
+    "刚才那个念头先放下。换一个完全不同方向、毫不相干的念头，想点新鲜的。"
 )
 
 # 主动消息的发文节奏，每轮随机挑一个。不靠模型自觉——prompt 里只写「最多几条」时，
 # 它每次都会规规矩矩凑成两条，反而最假。权重：六成一条、两成半两条、一成半两三条。
 _SHAPE_CUES = (
-    (0.60, "这次一条就说完，别用 || 拆。"),
-    (0.25, "这次可以拆成两条（用 || 隔开），第二条短一点；不想拆就一条。"),
-    (0.15, "这次可以连着说两三条（用 || 隔开），想到哪说到哪，别排整齐。"),
+    (0.60, "这次一条就说完。"),
+    (0.25, "这次可以拆成两条（用 || 隔开），第二条短一点；一条也成。"),
+    (0.15, "这次可以连着说两三条（用 || 隔开），想到哪说到哪。"),
 )
 
 
@@ -251,22 +249,20 @@ class AgentLoop:
             shape = self._shape_cue()
             cue = (
                 f"（内心，他看不到）{current_motive}\n\n"
-                "现在说一句。不要解释你为什么说，不要写括号动作，不要旁白。"
-                f"{shape}不必问他、不必等他回。"
+                "现在说一句。直接开口，像随手在 QQ 上敲出来的一句话；"
+                f"解释、括号动作、旁白都留在心里。{shape}说完就放下。"
             )
             if attempt > 0:
                 cue = (
                     f"（内心，他看不到）{current_motive}\n\n"
-                    "上一句想说的和之前说过的太像了，作废。换个完全不同的内容，"
-                    "别重复之前提过的东西、句式或措辞。\n\n"
-                    "现在说一句。不要解释你为什么说，不要写括号动作，不要旁白。"
-                    f"{shape}不必问他、不必等他回。"
+                    "刚才那个念头跟之前说过的撞了，换一个全新的方向。\n\n"
+                    "现在说一句。直接开口，像随手在 QQ 上敲出来的一句话；"
+                    f"解释、括号动作、旁白都留在心里。{shape}说完就放下。"
                 )
             messages = self.context.build_messages(
                 history, cue, channel=channel, chat_id=chat_id, extra_lines=extra
             )
             final, _, all_messages = await self._run_agent_loop(messages)
-            final = await self._guard(final, messages)
             if not final:
                 continue
             if any(is_similar_text(final, old) for old in recent_own):
@@ -337,7 +333,6 @@ class AgentLoop:
         )
 
         final, _, all_messages = await self._run_agent_loop(messages, on_progress=on_progress)
-        final = await self._guard(final, messages)
         if not final:
             return None
 
@@ -457,52 +452,6 @@ class AgentLoop:
             message["tool_calls"] = tool_calls
         messages.append(message)
         return messages
-
-    # ------------------------------------------------------------------ #
-    # 人格校验
-    # ------------------------------------------------------------------ #
-
-    async def _guard(self, text: str | None, messages: list[dict[str, Any]]) -> str:
-        draft = (text or "").strip()
-        if not draft:
-            return ""
-
-        hits = guard.scan(draft)
-        if not hits:
-            return draft
-
-        logger.info("命中禁句（{}），重写一次", "、".join(hits))
-        rewritten = await self._rewrite(draft, hits, messages)
-        if rewritten:
-            draft = rewritten
-            hits = guard.scan(draft)
-            if not hits:
-                return draft
-
-        cleaned = guard.strip_offending(draft)
-        if cleaned:
-            logger.warning("重写后仍命中，删句保底：{}", "、".join(guard.scan(draft)))
-            return cleaned
-        logger.warning("重写后整句都违规，丢弃这一条")
-        return ""
-
-    async def _rewrite(
-        self, draft: str, hits: list[str], messages: list[dict[str, Any]]
-    ) -> str:
-        system = messages[0].get("content", "") if messages else ""
-        prompt = (
-            f"你刚才打算说：\n{draft}\n\n"
-            f"{guard.rewrite_note(hits)}\n\n只输出改写后的那句话，不要解释。"
-        )
-        response = await self.provider.chat(
-            messages=[
-                {"role": "system", "content": system},
-                {"role": "user", "content": prompt},
-            ],
-            model=self.config.agents.defaults.model,
-            temperature=0.8,
-        )
-        return self._strip_think(response.content) or ""
 
     # ------------------------------------------------------------------ #
     # 落盘

@@ -200,7 +200,7 @@ class StateStore:
         lines: list[str] = []
         gap = self.gap_since("last_active_at", now)
         if gap is not None and gap > 3600:
-            lines.append(f"你被关掉了 {fmt_gap(gap)}（刚醒过来，别说\"我刚睡醒\"说得太勤）")
+            lines.append(f"你被关掉了 {fmt_gap(gap)}（刚醒过来，隔了很久的感觉还在）")
         user_gap = self.gap_since("last_user_msg_at", now)
         if user_gap is None:
             lines.append("他还没跟你说过话")
